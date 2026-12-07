@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import net from "node:net";
+import process from 'node:process';
+import { Writable } from 'node:stream';
 import { deriveAes256Key, encryptPayload, decryptPayload } from "./pqc-aes.mjs";
+import { pipeline } from 'node:stream/promises';
 
 function sendFrame(socket, obj) {
   const payload = Buffer.from(JSON.stringify(obj), "utf8");
@@ -23,15 +26,35 @@ function createFrameReader(onMessage) {
   };
 }
 
+// What is the difference ?
+// const socket = net.createConnection({ host: '127.0.0.1', port: 4000 });
+
 const socket = net.connect(4000, "127.0.0.1", () => {
-  console.log("Connected to server, waiting for ML-KEM public key...");
+  console.error("Connected to server, waiting for ML-KEM public key...");
 });
 
 let aesKey = null;
 
-socket.on(
-  "data",
-  createFrameReader((msg) => {
+socket.on("data", createFrameReader((msg) => {
+
+    async function consume_stdin() {
+      while (true) {
+        try {
+          await pipeline(process.stdin, new Writable({
+            write(chunk, encoding, callback) {
+              const encrypted = encryptPayload(aesKey, chunk);
+              sendFrame(socket, { type: "encrypted_msg", payload: encrypted });
+              callback();
+            }
+          }));
+        } catch (err) {
+          console.error('Stream failed:', err.message);
+          process.exitCode = 1;
+          process.abort();
+        }
+      }
+    }
+
     if (msg.type === "kem_public_key") {
       // Step 2: Encapsulate shared secret against server public key
       const serverPubKey = crypto.createPublicKey({
@@ -47,19 +70,15 @@ socket.on(
         type: "kem_ciphertext",
         ciphertext: ciphertext.toString("base64"),
       });
-      return;
-    }
 
-    if (msg.type === "ready" && aesKey) {
-      const encrypted = encryptPayload(aesKey, "Hello over ML-KEM-768 + AES-256-GCM!");
-      sendFrame(socket, { type: "encrypted_msg", payload: encrypted });
       return;
-    }
 
-    if (msg.type === "encrypted_msg" && aesKey) {
+    } else if (msg.type === "ready" && aesKey) {
+      consume_stdin();
+
+    } else if (msg.type === "encrypted_msg" && aesKey) {
       const reply = decryptPayload(aesKey, msg.payload);
-      console.log("Server replies:", reply);
-      socket.end();
+      process.stderr.write(reply);
     }
   })
 );

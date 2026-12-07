@@ -35,9 +35,7 @@ const server = net.createServer((socket) => {
     publicKey: exportedPublicKey.toString("base64"),
   });
 
-  socket.on(
-    "data",
-    createFrameReader((msg) => {
+  socket.on("data", createFrameReader((msg) => {
       if (msg.type === "kem_ciphertext") {
         // Step 3: Decapsulate shared secret and derive AES-256-GCM key
         const kemCiphertext = Buffer.from(msg.ciphertext, "base64");
@@ -45,13 +43,11 @@ const server = net.createServer((socket) => {
         aesKey = deriveAes256Key(sharedKey);
         sendFrame(socket, { type: "ready" });
         return;
-      }
 
-      if (msg.type === "encrypted_msg" && aesKey) {
+      } else if (msg.type === "encrypted_msg" && aesKey) {
         const plain = decryptPayload(aesKey, msg.payload);
-        console.log("Client says:", plain);
-
-        const reply = encryptPayload(aesKey, `Server received: "${plain}"`);
+        process.stderr.write(plain);
+        const reply = encryptPayload(aesKey, plain);
         sendFrame(socket, { type: "encrypted_msg", payload: reply });
       }
     })
