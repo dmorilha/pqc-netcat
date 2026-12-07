@@ -2,26 +2,26 @@ import crypto from "node:crypto";
 import net from "node:net";
 import process from 'node:process';
 import { Writable } from 'node:stream';
-import { deriveAes256Key, encryptPayload, decryptPayload } from "./pqc-aes.mjs";
+import { derive_AES256_key, encrypt_payload, decrypt_payload } from "./pqc-aes.mjs";
 import { pipeline } from 'node:stream/promises';
 
-function sendFrame(socket, obj) {
-  const payload = Buffer.from(JSON.stringify(obj), "utf8");
+function send_frame(socket, object) {
+  const payload = Buffer.from(JSON.stringify(object), "utf8");
   const header = Buffer.alloc(4);
   header.writeUInt32BE(payload.length, 0);
   socket.write(Buffer.concat([header, payload]));
 }
 
-function createFrameReader(onMessage) {
+function create_frame_reader(on_message) {
   let buffer = Buffer.alloc(0);
   return (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 4) {
-      const msgLen = buffer.readUInt32BE(0);
-      if (buffer.length < 4 + msgLen) break;
-      const frame = buffer.subarray(4, 4 + msgLen).toString("utf8");
-      buffer = buffer.subarray(4 + msgLen);
-      onMessage(JSON.parse(frame));
+      const message_length = buffer.readUInt32BE(0);
+      if (buffer.length < 4 + message_length) break;
+      const frame = buffer.subarray(4, 4 + message_length).toString("utf8");
+      buffer = buffer.subarray(4 + message_length);
+      on_message(JSON.parse(frame));
     }
   };
 }
@@ -30,57 +30,58 @@ function createFrameReader(onMessage) {
 // const socket = net.createConnection({ host: '127.0.0.1', port: 4000 });
 
 const socket = net.connect(4000, "127.0.0.1", () => {
-  console.error("Connected to server, waiting for ML-KEM public key...");
+  process.stderr.write("Connected to server, waiting for ML-KEM public key...\n");
 });
 
-let aesKey = null;
+let aes_key = null;
 
-socket.on("data", createFrameReader((msg) => {
-
-    async function consume_stdin() {
-      while (true) {
-        try {
-          await pipeline(process.stdin, new Writable({
-            write(chunk, encoding, callback) {
-              const encrypted = encryptPayload(aesKey, chunk);
-              sendFrame(socket, { type: "encrypted_msg", payload: encrypted });
-              callback();
-            }
-          }));
-        } catch (err) {
-          console.error('Stream failed:', err.message);
-          process.exitCode = 1;
-          process.abort();
-        }
+socket.on("data", create_frame_reader((message) => {
+  async function consume_stdin() {
+    while (true) {
+      // try {
+        await pipeline(process.stdin, new Writable({
+          write(chunk, encoding, callback) {
+            const encrypted_payload = encrypt_payload(aes_key, chunk);
+            send_frame(socket, {
+              type: "encrypted_msg",
+              payload: encrypted_payload,
+            });
+            callback();
+          }
+        }));
+      try {
+      } catch (error) {
+        process.stderr.write("Stream failed:", error.message, '\n');
+        process.exitCode = 1;
+        process.abort();
       }
     }
+  }
 
-    if (msg.type === "kem_public_key") {
-      // Step 2: Encapsulate shared secret against server public key
-      const serverPubKey = crypto.createPublicKey({
-        key: Buffer.from(msg.publicKey, "base64"),
-        format: "der",
-        type: "spki",
-      });
+  if ("kem_public_key" === message.type) {
+    const server_public_key = crypto.createPublicKey({
+      key: Buffer.from(message.public_key, "base64"),
+      format: "der",
+      type: "spki",
+    });
 
-      const { ciphertext, sharedKey } = crypto.encapsulate(serverPubKey);
-      aesKey = deriveAes256Key(sharedKey);
+    const { ciphertext, sharedKey } = crypto.encapsulate(server_public_key);
+    aes_key = derive_AES256_key(sharedKey);
 
-      sendFrame(socket, {
-        type: "kem_ciphertext",
-        ciphertext: ciphertext.toString("base64"),
-      });
+    send_frame(socket, {
+      type: "kem_ciphertext",
+      ciphered_text: ciphertext.toString("base64"),
+    });
 
-      return;
+    return;
 
-    } else if (msg.type === "ready" && aesKey) {
-      consume_stdin();
+  } else if ("ready" === message.type && aes_key) {
+    consume_stdin();
 
-    } else if (msg.type === "encrypted_msg" && aesKey) {
-      const reply = decryptPayload(aesKey, msg.payload);
-      process.stderr.write(reply);
-    }
-  })
-);
+  } else if ("encrypted_msg" === message.type && aes_key) {
+    const reply = decrypt_payload(aes_key, message.payload);
+    process.stdout.write(reply);
+  }
+}));
 
-socket.on("error", (err) => console.error("Connection error:", err.message));
+socket.on("error", (err) => process.stderr.write("Connection error:", err.message, '\n'));
